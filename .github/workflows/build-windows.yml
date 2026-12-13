@@ -1,0 +1,91 @@
+name: LLiminal Cardinal Windows x64
+on:
+  workflow_dispatch:
+    inputs:
+      cardinal_ref:
+        description: Cardinal upstream tag, branch or commit
+        default: main
+        required: true
+permissions:
+  contents: read
+jobs:
+  win64:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    timeout-minutes: 360
+    env:
+      CARDINAL_UNDER_WINE: 1
+      CIBUILD: true
+      DEBIAN_FRONTEND: noninteractive
+      LIBGL_ALWAYS_SOFTWARE: true
+      PAWPAW_CI: 1
+      PAWPAW_FAST_MATH: 1
+      PAWPAW_SKIP_GLIB: 1
+      PAWPAW_SKIP_LTO: 1
+      PAWPAW_SKIP_LV2: 1
+      PAWPAW_SKIP_OPENSSL: 1
+      PAWPAW_SKIP_SAMPLERATE: 1
+      PAWPAW_SKIP_TESTS: 1
+    steps:
+      - name: Prepare build container
+        run: apt-get update -qq && apt-get install -yqq --no-install-recommends ca-certificates git openssl python3 unzip zip
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: DISTRHO/Cardinal
+          ref: ${{ inputs.cardinal_ref }}
+          path: cardinal
+          submodules: recursive
+          persist-credentials: false
+      - name: Integrate LLiminal
+        run: |
+          unzip -q LLiminal-Vocal-Cardinal-win64-source.zip -d vocal-source
+          python3 vocal-source/LLiminal-Vocal-Cardinal/integrate_cardinal.py cardinal --check
+          python3 vocal-source/LLiminal-Vocal-Cardinal/integrate_cardinal.py cardinal
+          git -C cardinal diff --stat
+          git -C cardinal rev-parse HEAD > cardinal-revision.txt
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/PawPawBuilds
+            cardinal/src/Rack/dep/bin
+            cardinal/src/Rack/dep/include
+            cardinal/src/Rack/dep/lib
+            cardinal/src/Rack/dep/share
+            cardinal/src/Rack/dep/jansson-2.12
+            cardinal/src/Rack/dep/libarchive-3.4.3
+            cardinal/src/Rack/dep/libsamplerate-0.1.9
+            cardinal/src/Rack/dep/zstd-1.4.5
+          key: llv-win64-v1-${{ hashFiles('cardinal/.gitmodules') }}
+      - name: Install cross-compilation dependencies
+        working-directory: cardinal
+        run: |
+          ./deps/PawPaw/.github/workflows/bootstrap-deps.sh win64
+          apt-get install -yqq wget xvfb zip
+      - name: Build extra dependencies
+        working-directory: cardinal
+        run: |
+          ./deps/PawPaw/bootstrap-cardinal.sh win64 && ./deps/PawPaw/.cleanup.sh win64
+      - name: Compile Cardinal
+        working-directory: cardinal
+        shell: bash
+        run: |
+          source deps/PawPaw/local.env win64
+          make features
+          xvfb-run make NOOPT=true -j2
+      - name: Package Windows VST3 bundles
+        shell: bash
+        run: |
+          cd cardinal/bin
+          shopt -s nullglob
+          bundles=( *.vst3 )
+          if (( ${#bundles[@]} == 0 )); then echo 'No VST3 bundles produced'; exit 1; fi
+          zip -r -9 ../../LLiminal-Cardinal-win64-vst3.zip "${bundles[@]}"
+          cd ../..
+          zip -j LLiminal-Cardinal-win64-vst3.zip cardinal/LICENSE cardinal-revision.txt
+          zip LLiminal-Cardinal-win64-vst3.zip LLiminal-Vocal-Cardinal-win64-source.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LLiminal-Cardinal-win64-vst3
+          path: LLiminal-Cardinal-win64-vst3.zip
+          if-no-files-found: error
